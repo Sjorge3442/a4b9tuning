@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>B9 A4 virtual dyno</title>
+<meta name="claude:search" content="A virtual dyno for the B9 Audi A4 with the EA888 engine. Load CSV data logs of full-throttle pulls to plot estimated wheel horsepower or torque against RPM, compare two runs, and cross-check against the engine computer’s reported torque and air mass.">
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#e9edf0;--paper:#fff;--ink:#14202b;--mute:#5a6875;--line:#cfd7de;--hp:#1457c9;--tq:#c9361b;--a:#6b7785;--b:#1457c9;--up:#16874a;--down:#c9361b;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#111a22;--paper:#19242e;--ink:#e8eef3;--mute:#98a8b6;--line:#32414f;--hp:#6aa5ff;--tq:#ff7b5f;--a:#a5b1bd;--b:#6aa5ff;--up:#4fd18b;--down:#ff7b5f}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#111a22;--paper:#19242e;--ink:#e8eef3;--mute:#98a8b6;--line:#32414f;--hp:#6aa5ff;--tq:#ff7b5f;--a:#a5b1bd;--b:#6aa5ff;--up:#4fd18b;--down:#ff7b5f}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Barlow,sans-serif}
+main{max-width:900px;margin:auto;padding:16px}
+h1{font:700 2.2rem/1 "Barlow Condensed",sans-serif;margin:8px 0}
+.sheet{background:var(--paper);border:1px solid var(--line);padding:14px;margin:14px 0}
+.peaks{display:flex;gap:28px;flex-wrap:wrap}
+.peaks b{display:block;font:700 2.6rem/1 "Barlow Condensed",sans-serif}
+svg{width:100%;height:auto;display:block}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+label{font-size:.85rem;color:var(--mute);display:block}
+input,select,button{font:inherit;width:100%;box-sizing:border-box;background:var(--paper);color:var(--ink);border:1px solid var(--line);padding:6px}
+button{cursor:pointer;width:auto}
+
+:root:root:root{color-scheme:dark;--bg:#000;--paper:#141414;--ink:#fff;--mute:#aaa;--line:#3a3a3a;--hp:#fff;--tq:#ff2b2b;--a:#fff;--b:#ff2b2b;--up:#39d353;--down:#ffa31a}
+body{font:20px/1.3 VT323,monospace}
+h1{font:400 1.3rem/1.6 "Press Start 2P",monospace;color:var(--a);text-shadow:4px 4px 0 var(--tq)}
+.sheet{border:4px solid var(--ink);box-shadow:6px 6px 0 #000}
+.peaks b{font:400 1.3rem/1.8 "Press Start 2P",monospace}
+label{font-size:1rem}
+input,select,button{border:3px solid var(--mute);border-radius:0;font-size:1.05rem}
+button:hover,input:focus,select:focus{outline:3px solid var(--a)}
+svg text{font-family:VT323,monospace;font-size:17px}
+h2{font:400 .8rem/1.8 "Press Start 2P",monospace;margin:12px 0 6px}
+</style></head><body><main>
+<h1>B9 A4 virtual dyno</h1>
+<p>Load one or more CSV logs of full-throttle pulls, and set the gear ratio to match the gear you used. Each file needs time and RPM. Files stay in your browser.</p>
+<div class="sheet"><div class="g"><div><label for="f">Run A, the baseline (CSV)</label><input id="f" type="file" accept=".csv,.txt" multiple></div><div><label for="fb">Run B, to compare (CSV)</label><input id="fb" type="file" accept=".csv,.txt" multiple></div></div><p>Picking several files in one slot averages them.</p>
+<div class="g" id="cols"></div><p id="msg" role="status"></p></div>
+<div class="sheet"><label for="metric">Chart shows</label><select id="metric" style="width:auto"><option value="hp">Wheel horsepower</option><option value="tq">Wheel torque (lb-ft)</option><option value="both">Horsepower and torque</option></select><div class="peaks" id="peaks"></div><svg id="c" viewBox="0 0 800 430" role="img" aria-label="Run A and run B against RPM"></svg><label id="key"></label><svg id="d" viewBox="0 0 800 170" role="img" aria-label="Change from run A to run B at each RPM"></svg><svg id="bo" viewBox="0 0 800 250" role="img" aria-label="Boost in PSI against RPM"></svg><label id="bkey"></label></div>
+<div class="sheet"><div id="health"></div></div>
+<div class="sheet"><div class="g" id="set"></div></div>
+</main><script>
+const $=i=>document.getElementById(i);
+const S=[['w','Weight with driver and fuel (lb)',3800],['gear','Gear ratio (6-speed manual 3rd 1.28, 4th 0.94)',1.28],['fd','Final drive',3.56],['dia','Tire diameter (in), 245/40R18 is 25.7',25.7],['cda','Drag area CdA (m²)',0.67],['crr','Rolling resistance',0.012],['rot','Rotating mass factor',1.06],['temp','Air temperature (°C)',15],['baro','Barometer (kPa)',100],['loss','Drivetrain loss (%)',18],['klim','Knock warning at (degrees pulled)',4],['llim','Lean warning (lambda above target)',0.05],['win','Smoothing window (s)',0.8],['sm','Curve smoothing (0 = off, 3 = heavy)',1]];
+$('set').innerHTML=S.map(([k,l,v])=>`<div><label for="${k}">${l}</label><input id="${k}" type="number" step="any" value="${v}"></div>`).join('');
+const C=[['t','Time',/time|sec/i],['r','RPM',/rpm|engine speed/i],['th','Accelerator pedal (optional)',/accelerator|pedal/i],['m','Air mass in mg/stk (optional)',/air ?mass/i],['q','ECU torque in Nm (optional)',/^torque/i],['bo','Boost actual, mBar absolute (optional)',/boost av.*im/i],['sp','Boost target, mBar absolute (optional)',/boost sp.*im/i],['k1','Timing correction cyl 1 (optional)',/ign cor 1/i],['k2','Timing correction cyl 2 (optional)',/ign cor 2/i],['k3','Timing correction cyl 3 (optional)',/ign cor 3/i],['k4','Timing correction cyl 4 (optional)',/ign cor 4/i],['la','Lambda actual (optional)',/lambda av/i],['ls','Lambda target (optional)',/lambda sp/i]];
+let files=[],filesB=[];
+function parse(text,name){
+ const lines=text.split(/\r?\n/).filter(x=>x.trim());
+ let h=lines.findIndex(x=>/rpm|engine speed/i.test(x)&&/[,;\t]/.test(x));if(h<0)h=0;
+ const d=[',',';','\t'].sort((a,b)=>lines[h].split(b).length-lines[h].split(a).length)[0];
+ const cut=x=>x.split(d).map(c=>c.replace(/"/g,'').trim());
+ return{name,head:cut(lines[h]),rows:lines.slice(h+1).map(cut)};
+}
+function pickers(){
+ const head=files[0].head;
+ $('cols').innerHTML=C.map(([k,l,re])=>{const g=head.findIndex(x=>re.test(x));return`<div><label for="col_${k}">${l}</label><select id="col_${k}"><option value="">none</option>${head.map((x,i)=>`<option value="${i}" ${i==g?'selected':''}>${x.replace(/</g,'&lt;')}</option>`).join('')}</select></div>`}).join('');
+}
+function run(file,p){
+ const names=files[0].head,idx={};
+ for(const[k]of C){const v=$('col_'+k).value;idx[k]=v===''?-1:file.head.indexOf(names[v])}
+ if(idx.t<0||idx.r<0)throw Error('Choose the time and RPM columns.');
+ const num=(row,i)=>{if(i<0)return NaN;const s=row[i]||'';if(s.includes(':'))return s.split(':').reduce((a,b)=>a*60+ +b,0);return s===''?NaN:+s};
+ let a=file.rows.map(x=>({t:num(x,idx.t),r:num(x,idx.r),th:num(x,idx.th),m:num(x,idx.m),q:num(x,idx.q),bo:num(x,idx.bo),sp:num(x,idx.sp),k1:num(x,idx.k1),k2:num(x,idx.k2),k3:num(x,idx.k3),k4:num(x,idx.k4),la:num(x,idx.la),ls:num(x,idx.ls)})).filter(x=>isFinite(x.t)&&isFinite(x.r));
+ if(a.length<8)throw Error(file.name+' has too few rows with numbers.');
+ const gaps=a.slice(1).map((x,i)=>x.t-a[i].t).sort((x,y)=>x-y);
+ if(gaps[gaps.length>>1]>5)a.forEach(x=>x.t/=1000);
+ const top=a.reduce((m,x)=>x.th>m?x.th:m,0);
+ let best=[],cur=[],peak=0;
+ for(const x of a){
+  const ok=(idx.th<0||x.th>=top*.85)&&x.r>1800&&(!cur.length||(x.r>=peak-150&&x.t-cur[cur.length-1].t<1));
+  if(ok){cur.push(x);peak=Math.max(peak,x.r)}else{cur=[];peak=0}
+  if(cur.length&&cur[cur.length-1].r-cur[0].r>(best.length?best[best.length-1].r-best[0].r:0))best=cur.slice();
+ }
+ if(best.length<8||best[best.length-1].r-best[0].r<1500)throw Error('No clean pull found in '+file.name+'. It needs at least 1,500 RPM of steady climb.');
+ const rad=p.dia*.0254/2*.98,k=2*Math.PI*rad/(60*p.gear*p.fd),mass=p.w*.453592,rho=p.baro*1000/(287.05*(p.temp+273.15));
+ const bins={},bb={bo:{},sp:{}};let maf=0,ecu=0;
+ for(const x of best){
+  const n=best.filter(y=>Math.abs(y.t-x.t)<=p.win/2);
+  if(n.length<3||x.t-best[0].t<p.win/4||best[best.length-1].t-x.t<p.win/4)continue;
+  const mt=n.reduce((s,y)=>s+y.t,0)/n.length,mr=n.reduce((s,y)=>s+y.r,0)/n.length;
+  const slope=n.reduce((s,y)=>s+(y.t-mt)*(y.r-mr),0)/n.reduce((s,y)=>s+(y.t-mt)**2,0);
+  const v=x.r*k,F=mass*p.rot*slope*k+p.crr*mass*9.81+.5*rho*p.cda*v*v,hp=F*v/745.7;
+  const b=Math.round(x.r/250)*250;(bins[b]=bins[b]||[]).push(hp);
+  for(const j of['bo','sp'])if(isFinite(x[j]))(bb[j][b]=bb[j][b]||[]).push((x[j]-p.baro*10)*.0145038);
+  maf=Math.max(maf,(x.m*x.r/30000)||0);ecu=Math.max(ecu,(x.q*x.r/7127)||0);
+ }
+ const pts={};for(const b in bins)pts[b]=bins[b].reduce((s,y)=>s+y,0)/bins[b].length;
+ const mean=o=>Object.keys(o).map(Number).sort((c,d)=>c-d).map(r=>[r,o[r].reduce((c,d)=>c+d,0)/o[r].length]);
+ return{raw:best,pts,maf,ecu,bo:mean(bb.bo),sp:mean(bb.sp)};
+}
+function health(p){
+ let out='';
+ for(const[list,name]of[[files,'A'],[filesB,'B']]){
+  if(!list.length)continue;
+  const d=list.flatMap(f=>run(f,p).raw),rs=d.map(x=>x.r),lo=Math.min(...rs)-200,hi=Math.max(...rs)+200;
+  const X=r=>45+(r-lo)/(hi-lo)*740;
+  const chart=(title,min,max,step,series)=>{
+   const Y=v=>190-(v-min)/(max-min)*160,t=(x,y,v)=>`<text x="${x}" y="${y}" fill="var(--mute)" text-anchor="middle">${v}</text>`;
+   let g=t(415,18,title);
+   for(let v=min;v<=max+step/9;v+=step)g+=`<line x1="45" x2="785" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/>`+t(22,Y(v)+5,+v.toFixed(2));
+   for(let r=Math.ceil(lo/500)*500;r<=hi;r+=500)g+=t(X(r),212,r);
+   for(const[pts,c,dash]of series)if(pts.length)g+=`<path fill="none" stroke="${c}" stroke-width="3" stroke-dasharray="${dash||''}" d="M${pts.map(([r,v])=>X(r)+' '+Y(v)).join('L')}"/>`;
+   return`<svg viewBox="0 0 800 220" role="img" aria-label="${title}">${g}</svg>`;
+  };
+  const at=(k,pick)=>{const o={};d.forEach(x=>{if(isFinite(x[k]))(o[x.r]=o[x.r]||[]).push(x[k])});return Object.keys(o).map(Number).sort((a,b)=>a-b).map(r=>[r,pick(o[r])])};
+  const mean=a=>a.reduce((x,y)=>x+y,0)/a.length;
+  const cols=['#fff','#8a8a8a','#ffa31a','#ff2b2b'],dashes=['','10 4','3 4',''];
+  const ks=[1,2,3,4].map(i=>at('k'+i,a=>Math.min(...a)));
+  out+=`<h2>Run ${name} knock correction</h2>`;
+  if(ks.some(k=>k.length)){
+   out+=ks.map((k,i)=>{if(!k.length)return`<div>Cylinder ${i+1}: not logged</div>`;const w=k.reduce((a,b)=>b[1]<a[1]?b:a),bad=-w[1]>=p.klim;
+    return`<div style="color:var(${bad?'--tq':'--ink'})">Cylinder ${i+1} (${['white','grey dashed','orange dotted','red'][i]}): worst ${w[1].toFixed(2)}°${w[1]<0?' at '+Math.round(w[0])+' RPM':''}${bad?' – WARNING, check with your tuner':''}</div>`}).join('');
+   const m=Math.min(-8,Math.floor(Math.min(...ks.flat().map(x=>x[1]))/2)*2);
+   out+=chart('Degrees of timing correction',m,0,2,ks.map((k,i)=>[k,cols[i],dashes[i]]));
+  }else out+='<p>No timing correction columns found, so knock could not be checked.</p>';
+  const la=at('la',mean),ls=at('ls',mean);
+  out+=`<h2>Run ${name} fueling</h2>`;
+  if(la.length&&ls.length){
+   const gap=d.filter(x=>isFinite(x.la-x.ls)).reduce((a,x)=>x.la-x.ls>a[0]?[x.la-x.ls,x.r]:a,[0,0]),bad=gap[0]>p.llim;
+   out+=`<div style="color:var(${bad?'--tq':'--ink'})">${gap[0]?'Furthest lean of target: '+gap[0].toFixed(3)+' at '+Math.round(gap[1])+' RPM':'Never leaner than target'}${bad?' – WARNING, check with your tuner':''}</div>`;
+   const v=[...la,...ls].map(x=>x[1]);
+   out+=chart('Lambda: solid actual, dotted target',Math.floor(Math.min(...v)*10)/10,Math.ceil(Math.max(...v)*10)/10,.1,[[ls,'#8a8a8a','3 5'],[la,'#fff']]);
+  }else out+='<p>Log both lambda actual and target to check fueling.</p>';
+ }
+ $('health').innerHTML=out;
+}
+function draw(){
+ $('health').innerHTML='';
+ $('bo').innerHTML=$('bkey').textContent=$('c').innerHTML=$('d').innerHTML=$('peaks').innerHTML=$('key').textContent='';
+ if(!files.length){$('msg').textContent='Load run A to begin.';return}
+ const p={};for(const[k]of S)p[k]=+$(k).value;
+ const sel=$('metric').value,list_=sel==='both'?['hp','tq']:[sel];
+ try{
+  const extra=[];
+  const side=list=>{if(!list.length)return null;const runs=list.map(f=>run(f,p)),o={};runs.forEach(u=>extra.push(u));
+   [...new Set(runs.flatMap(u=>Object.keys(u.pts)))].forEach(r=>{const v=runs.map(u=>u.pts[r]).filter(x=>x!=null),h=v.reduce((x,y)=>x+y,0)/v.length;o[r]=h});
+   const k=Object.keys(o).map(Number).sort((x,y)=>x-y);
+   for(let n=0;n<Math.min(p.sm,10);n++){const c={...o};for(let i=1;i<k.length-1;i++)o[k[i]]=(c[k[i-1]]+2*c[k[i]]+c[k[i+1]])/4}
+   return o};
+  const HA=side(files),HB=side(filesB);
+  const to=(o,m)=>o&&Object.fromEntries(Object.entries(o).map(([r,h])=>[r,m==='tq'?h*5252/r:h]));
+  const arr=o=>Object.keys(o).map(Number).sort((x,y)=>x-y).map(r=>[r,o[r]]);
+  const all=list_.flatMap(m=>[HA,HB].filter(Boolean).flatMap(o=>arr(to(o,m))));
+  const hi=Math.ceil(Math.max(...all.map(x=>x[1]))/20)*20+20;
+  const rs=all.map(x=>x[0]),lo=Math.floor((Math.min(...rs)-200)/250)*250,top=Math.ceil((Math.max(...rs)+200)/250)*250;
+  const X=r=>45+(r-lo)/(top-lo)*740,Y=v=>400-v/hi*385,pt=([r,v])=>X(r).toFixed(1)+' '+Y(v).toFixed(1);
+  const line=(x1,y1,x2,y2)=>`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="var(--line)"/>`;
+  const curve=d=>{const q=d.map(([r,v])=>[X(r),Y(v)]);return q.slice(1).reduce((t,b,i)=>{const a=q[i],z=q[i-1]||a,w=q[i+2]||b;return t+`C${a[0]+(b[0]-z[0])/6} ${a[1]+(b[1]-z[1])/6} ${b[0]-(w[0]-a[0])/6} ${b[1]-(w[1]-a[1])/6} ${b}`},'M'+q[0])};
+  const path=(d,c,dash)=>`<path fill="none" stroke="var(${c})" stroke-width="3" ${dash?'stroke-dasharray="8 5"':''} d="${curve(d)}"/>`;
+  const txt=(x,y,t)=>`<text x="${x}" y="${y}" fill="var(--mute)" font-size="14" text-anchor="middle">${t}</text>`;
+  let g='';
+  for(let v=0;v<=hi;v+=(hi>240?50:20))g+=line(45,Y(v),785,Y(v))+txt(22,Y(v)+5,v);
+  for(let r=Math.ceil(lo/500)*500;r<=top;r+=500)g+=line(X(r),15,X(r),400)+txt(X(r),420,r);
+  let lines='',cards='',diff='';
+  list_.forEach((m,n)=>{
+  const A=to(HA,m),B=to(HB,m),unit=m==='tq'?'lb-ft':'hp',dash=m==='tq'&&sel==='both';
+  const both=B?arr(A).filter(([r])=>B[r]!=null).map(([r,v])=>[r,v,B[r]]):[];
+  for(let i=1;i<both.length;i++){
+   const[r0,a0,b0]=both[i-1],[r1,a1,b1]=both[i];if(r1-r0>250)continue;
+   const d0=b0-a0,d1=b1-a1;
+   const poly=(l,rt,up)=>g+=`<path fill="var(${up?'--up':'--down'})" opacity=".3" d="M${l.map(pt).join('L')}L${rt.map(pt).join('L')}Z"/>`;
+   if(d0*d1<0){const t=d0/(d0-d1),m=[r0+(r1-r0)*t,a0+(a1-a0)*t];poly([[r0,a0],m],[[r0,b0]],d0>0);poly([m,[r1,a1]],[[r1,b1]],d1>0)}
+   else poly([[r0,a0],[r1,a1]],[[r1,b1],[r0,b0]],d0+d1>0);
+  }
+  lines+=path(arr(A),'--a',dash)+(B?path(arr(B),'--b',dash):'');
+  const peak=o=>arr(o).reduce((m,x)=>x[1]>m[1]?x:m);
+  const card=(v,l,c)=>`<div><b style="color:var(${c})">${v}</b>${l}</div>`;
+  const sg=v=>(v>0?'+':'')+v.toFixed(1);
+  const pa=peak(A);
+  cards+=card(pa[1].toFixed(1),`Run A peak ${unit} at ${pa[0]}`,'--a');
+  if(B){
+   const pb=peak(B);cards+=card(pb[1].toFixed(1),`Run B peak ${unit} at ${pb[0]}`,'--b')+card(sg(pb[1]-pa[1]),'change at peak',pb[1]>=pa[1]?'--up':'--down');
+   if(both.length){
+    const avg=both.reduce((t,[,x,y])=>t+y-x,0)/both.length;cards+=card(sg(avg),`average change, ${both[0][0]}–${both[both.length-1][0]} RPM`,avg>=0?'--up':'--down');
+    const max=Math.max(2,...both.map(([,x,y])=>Math.abs(y-x)));
+    diff+=`<g transform="translate(0 ${n*170})">`+txt(415,14,`Change in ${unit}`)+line(45,85,785,85)+txt(22,90,0)+both.map(([r,x,y])=>{const d=y-x,h=Math.abs(d)/max*60;return`<rect x="${X(r)-11}" y="${d>0?85-h:85}" width="22" height="${h}" fill="var(${d>0?'--up':'--down'})"/>`+txt(X(r),d>0?80-h:99+h,sg(d))}).join('')+'</g>';
+   }
+  }
+  });
+  const sides=[[files,'--a'],[filesB,'--b']].filter(x=>x[0].length).map(([f,c])=>{const u=f.map(x=>run(x,p)),avg=j=>{const o={};u.forEach(v=>v[j].forEach(([r,y])=>(o[r]=o[r]||[]).push(y)));return Object.keys(o).map(Number).sort((c,d)=>c-d).map(r=>[r,o[r].reduce((c,d)=>c+d,0)/o[r].length])};return{c,bo:avg('bo'),sp:avg('sp')}});
+  const bv=sides.flatMap(x=>[...x.bo,...x.sp]).map(x=>x[1]);
+  if(bv.length){
+   const bmax=Math.ceil(Math.max(...bv,5)/5)*5,BY=v=>215-Math.max(v,0)/bmax*185;
+   const bl=(d,c,dot)=>d.length>1?`<path fill="none" stroke="var(${c})" stroke-width="${dot?2:3}" ${dot?'stroke-dasharray="3 5"':''} d="M${d.map(([r,v])=>X(r)+' '+BY(v)).join('L')}"/>`:'';
+   let h=txt(415,16,'Boost (PSI)');
+   for(let v=0;v<=bmax;v+=5)h+=line(45,BY(v),785,BY(v))+txt(22,BY(v)+5,v);
+   for(let r=Math.ceil(lo/500)*500;r<=top;r+=500)h+=txt(X(r),238,r);
+   $('bo').innerHTML=h+sides.map(x=>bl(x.sp,x.c,true)+bl(x.bo,x.c)).join('');
+   $('bkey').textContent='Solid lines are actual boost, dotted lines are target boost.';
+  }
+  $('c').innerHTML=g+lines;$('d').innerHTML=diff;$('d').setAttribute('viewBox','0 0 800 '+170*list_.length);
+  $('key').textContent=(HB?'White is run A, red is run B. Green shading means B made more, orange means less. Bars show B minus A.':'White is run A. Load run B to see the differences.')+(sel==='both'?' Solid lines are horsepower, dashed lines are torque.':'');
+  const pk=(o,f)=>Math.max(...Object.entries(o).map(f)),hpf=([r,h])=>h,tqf=([r,h])=>h*5252/r;
+  $('peaks').innerHTML=[['wheel hp',hpf],['wheel lb-ft',tqf]].map(([u,f])=>{const x=pk(HA,f),box=(v,l,c)=>`<div><b style="color:var(${c})">${v}</b>${l}</div>`;
+   if(!HB)return box(x.toFixed(1),'Estimated '+u,'--a');
+   const y=pk(HB,f);return box(x.toFixed(1),'Run A '+u,'--a')+box(y.toFixed(1),'Run B '+u,'--b')+box((y>x?'+':'')+(y-x).toFixed(1),'Change in '+u,y>=x?'--up':'--down')}).map(h=>`<div class="peaks" style="flex-basis:100%">${h}</div>`).join('');
+  $('msg').textContent='';
+  health(p);
+ }catch(e){$('msg').textContent=e.message;$('c').innerHTML=''}
+}
+for(const id of['f','fb'])$(id).onchange=async e=>{if(!e.target.files.length)return;
+ try{const got=await Promise.all([...e.target.files].map(async f=>parse(await f.text(),f.name)));
+  id==='f'?files=got:filesB=got;if(files.length)pickers();draw()}
+ catch(x){$('msg').textContent='That file could not be read. Export it as CSV and try again.'}};
+document.addEventListener('change',e=>{if(e.target.type!=='file')draw()});
+draw();
+</script></body></html>
